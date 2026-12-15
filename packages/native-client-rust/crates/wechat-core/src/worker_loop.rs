@@ -48,20 +48,28 @@ pub(super) struct WorkerSchedule {
     /// Seconds to wait before the next pass, unless the account is woken.
     pub(super) delay: u64,
     next_poll_heartbeat: Option<Instant>,
+    last_renewal: Option<i64>,
+    pub(super) renewal_interval: i64,
 }
 
-impl Default for WorkerSchedule {
-    fn default() -> Self {
-        Self {
+impl WorkerSchedule {
+    pub(super) fn new(core: &Core, account: &str) -> Result<Self> {
+        Ok(Self {
             delay: 1,
             next_poll_heartbeat: None,
-        }
+            last_renewal: core.last_session_renew_at(account)?,
+            renewal_interval: std::env::var("AGENT_WECHAT_PROACTIVE_RENEW_SECS")
+                .ok()
+                .and_then(|s| s.trim().parse().ok())
+                .unwrap_or(24 * 60 * 60),
+        })
     }
 }
 
 impl Core {
     /// Start the account's worker loop.
-    pub(super) fn spawn_account_worker(self: &Arc<Self>, account: String) {
+    pub(super) fn spawn_account_worker(self: &Arc<Self>, account: String) -> Result<()> {
+        let mut schedule = WorkerSchedule::new(self, &account)?;
         // Fetch the contact label list once per worker start, as the official
         // client does at initialization; it runs on the first connected tick.
         self.queue_contact_label_refresh(&account);
@@ -69,7 +77,6 @@ impl Core {
         let waker = self.account_waker(&account);
         tokio::spawn(async move {
             let _running = core.loop_running(crate::LoopKind::Worker);
-            let mut schedule = WorkerSchedule::default();
             loop {
                 tokio::select! {
                     _ = tokio::time::sleep(Duration::from_secs(schedule.delay)) => {}
@@ -84,6 +91,7 @@ impl Core {
             }
             core.drop_contact_label_refresh(&account);
         });
+        Ok(())
     }
 
     /// One pass of the account's worker loop, reading the time from `now`.
@@ -119,6 +127,16 @@ impl Core {
             return true;
         }
         let _ = self.recover_read_projections(account).await;
+        if let Err(error) = self
+            .maybe_proactive_renew_session(
+                account,
+                &mut schedule.last_renewal,
+                schedule.renewal_interval,
+            )
+            .await
+        {
+            eprintln!("Scheduled session renewal deferred: {error}");
+        }
         let allow_poll_heartbeat = poll_heartbeat_due(schedule.next_poll_heartbeat, now());
         match self
             .tick_with_poll_heartbeat(account, allow_poll_heartbeat)

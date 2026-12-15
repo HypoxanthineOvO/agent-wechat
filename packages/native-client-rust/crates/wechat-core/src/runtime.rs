@@ -814,7 +814,7 @@ impl Core {
 
         self.accept_call_authorization(account, state)?;
         let _ = self.project_saved_login(account, state);
-        Ok(())
+        self.record_session_renewed_at(account, wechat_store::unix_seconds())
     }
     pub fn restore_credentials(&self, account: &str, input: &[u8]) -> Result<()> {
         crate::upstream::require_native(self.upstream.kind())?;
@@ -2581,7 +2581,7 @@ impl Core {
             self.store.clear_runtime(&account.id, "history-caught-up")?;
             self.start_push_worker(&account.id)?;
             self.start_received_media_worker(&account.id);
-            self.spawn_account_worker(account.id);
+            self.spawn_account_worker(account.id)?;
         }
         Ok(())
     }
